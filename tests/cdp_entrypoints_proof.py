@@ -7,7 +7,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import urlsplit
@@ -42,13 +41,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
 
-async def endpoint_from_chrome(profile, process):
+async def endpoint_from_chrome(profile):
     info = profile / 'DevToolsActivePort'
     for _ in range(100):
         if info.is_file():
             port, target = info.read_text().splitlines()
             return f'ws://127.0.0.1:{port}{target}'
-        assert process.poll() is None
         await asyncio.sleep(0.1)
     raise RuntimeError('The disposable Chrome did not report a debug endpoint')
 
@@ -104,21 +102,24 @@ def main():
     try:
         with TemporaryDirectory(prefix='searxncrawl-cdp-') as directory:
             profile = Path(directory)
-            command = [os.environ.get('CHROME_EXECUTABLE',
-                '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
-                '--remote-debugging-port=0', f'--user-data-dir={profile}',
-                '--remote-debugging-address=127.0.0.1',
-                '--headless=new', '--no-first-run', '--disable-background-networking', 'about:blank']
-            chrome = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                async def verify():
-                    endpoint = await endpoint_from_chrome(profile, chrome)
-                    await run(profile, f'http://127.0.0.1:{fixture.server_port}', endpoint)
-                asyncio.run(verify())
-                assert chrome.poll() is None
-            finally:
-                chrome.terminate()
-                chrome.wait(timeout=12)
+            async def verify():
+                async with async_playwright() as launcher:
+                    options = {}
+                    if chrome_path := os.environ.get('CHROME_EXECUTABLE'):
+                        options['executable_path'] = chrome_path
+                    else:
+                        options['channel'] = 'chrome'
+                    owner_profile = await launcher.chromium.launch_persistent_context(
+                        str(profile), headless=True, **options,
+                        args=['--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1'],
+                    )
+                    try:
+                        endpoint = await endpoint_from_chrome(profile)
+                        await run(profile, f'http://127.0.0.1:{fixture.server_port}', endpoint)
+                        assert not owner_profile.pages[0].is_closed()
+                    finally:
+                        await owner_profile.close()
+            asyncio.run(verify())
     finally:
         fixture.shutdown()
         fixture.server_close()
