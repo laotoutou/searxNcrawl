@@ -1,0 +1,31 @@
+name: Borrowed Chromium entry-point proof
+
+on:
+  push:
+    branches: [test/remote-cdp-entry-points]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          version: "0.12.24"
+          python-version: "3.11"
+          enable-cache: false
+      - run: uv sync --locked --extra dev
+      - run: uv run --locked --extra dev playwright install --with-deps chromium
+      - name: Verify a single page and a depth-one site crawl against loopback
+        env:
+          PLAYWRIGHT_AUTO_INSTALL: "false"
+        run: |
+          CHROME_EXECUTABLE="$(uv run --locked python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          export CHROME_EXECUTABLE
+          uv run --locked --extra dev python tests/cdp_entrypoints_proof.py
